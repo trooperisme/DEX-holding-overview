@@ -16,6 +16,7 @@ type ApiOptions = {
   coinmarketcapKey?: string;
   tier?: string;
   now?: () => number;
+  onLookupError?: (source: "cg" | "cmc", endpoint: string, reason: string) => void;
 };
 export function canonicalAddress(address: string): string {
   return /^0x[0-9a-f]+$/i.test(address) ? address.toLowerCase() : address;
@@ -35,6 +36,7 @@ const PLATFORM: Record<number, string> = {
   81457: "blast",
   130: "unichain",
   999: "hyperevm",
+  99901: "elysium-kinetiq",
   1151111081: "solana",
 };
 const PLATFORM_ALIASES: Record<string, string> = {
@@ -50,6 +52,10 @@ const PLATFORM_ALIASES: Record<string, string> = {
   avalanche: "avalanche",
   zksync: "zksync",
   hyperevm: "hyperevm",
+  elysium: "elysium-kinetiq",
+  kinetiq: "elysium-kinetiq",
+  "elysium-kinetiq": "elysium-kinetiq",
+  robinhood: "robinhood",
   sonic: "sonic",
   linea: "linea",
   unichain: "unichain",
@@ -57,7 +63,7 @@ const PLATFORM_ALIASES: Record<string, string> = {
 };
 export function coinGeckoPlatform(token: MarketCapToken): string | null {
   if (token.chainId != null) return PLATFORM[token.chainId] || null;
-  return PLATFORM_ALIASES[token.networkName.toLowerCase()] || null;
+  return PLATFORM_ALIASES[token.networkName.trim().toLowerCase()] || null;
 }
 function unknownChain(token: MarketCapToken): boolean {
   return (
@@ -146,6 +152,14 @@ function identityQuote(
       },
     };
   }
+  const platforms = cgPlatforms.length && cmcPlatforms.length
+    ? cgPlatforms.filter((platform) => cmcPlatforms.includes(platform))
+    : [...cgPlatforms, ...cmcPlatforms];
+  const resolved = new Set(platforms);
+  const explicit = coinGeckoPlatform(token);
+  if (explicit) quote.marketCapEvidence.resolvedPlatform = explicit;
+  else if (resolved.size === 1) quote.marketCapEvidence.resolvedPlatform = platforms[0];
+  else if (resolved.size > 1) quote.marketCapEvidence.poolNetworkAmbiguous = true;
   if (unknownChain(token))
     quote.marketCapEvidence.note =
       quote.marketCap != null
@@ -185,20 +199,27 @@ function client(options: ApiOptions = {}) {
             ? "x-cg-pro-api-key"
             : "x-cg-demo-api-key"
           : "X-CMC_PRO_API_KEY";
+      const report = (reason: string) => options.onLookupError?.(source, path.split("?")[0], reason);
       try {
         const response = await (options.fetcher || fetch)(base + path, {
           headers: { [header]: key, accept: "application/json" },
           signal: AbortSignal.timeout(8000),
         });
-        if (!response.ok) return null;
+        if (!response.ok) {
+          report(`HTTP ${response.status}`);
+          return null;
+        }
         const data = (await response.json()) as Json;
         if (
           data?.status?.error_code != null &&
           Number(data.status.error_code) !== 0
-        )
+        ) {
+          report(`provider code ${Number(data.status.error_code)}`);
           return null;
+        }
         return data;
-      } catch {
+      } catch (error) {
+        report(error instanceof Error && error.name === "TimeoutError" ? "timeout" : "request or response error");
         return null;
       } // No response body, request headers or credentials enter logs/errors.
     },
@@ -272,7 +293,10 @@ function cmcContractPlatforms(asset: Json, token: MarketCapToken): string[] {
     canonicalAddress(String(asset.platform?.token_address || "")) === address
   ) {
     const slug = String(asset.platform?.slug || "").toLowerCase();
-    if (slug) platforms.push(PLATFORM_ALIASES[slug] || slug);
+    if (slug) platforms.push(
+      slug === "hyperliquid" && String(asset.platform?.name || "").trim().toLowerCase() === "hyperevm"
+        ? "hyperevm" : PLATFORM_ALIASES[slug] || slug,
+    );
   }
   return [...new Set(platforms)];
 }
@@ -428,7 +452,7 @@ export async function fetchSnapshotMarketCaps(
     slugs = new Set(cgIds.values());
   for (const a of cmc) {
     for (const [key, token] of wanted)
-      if (coinGeckoPlatform(token) && cmcContractMatches(a, token)) {
+      if (cmcContractMatches(a, token)) {
         if (cmcIds.has(key) && cmcIds.get(key) !== Number(a.id))
           ambiguousKeys.add(key);
         cmcIds.set(key, Number(a.id));

@@ -79,7 +79,10 @@ export function withScoreTrajectories<T extends TokenScorePoint>(
       trajectory.dataChanged =
         Boolean(p.holdingDynamics?.coverageChanged) ||
         a.marketCapEvidence?.status !== p.marketCapEvidence?.status ||
-        a.marketCapEvidence?.source !== p.marketCapEvidence?.source;
+        a.marketCapEvidence?.source !== p.marketCapEvidence?.source ||
+        p.marketCapEvidence?.poolAge?.oldestPoolChanged === true ||
+        a.marketCapEvidence?.poolAge?.marketKey !== p.marketCapEvidence?.poolAge?.marketKey ||
+        a.marketCapEvidence?.poolAge?.poolId !== p.marketCapEvidence?.poolAge?.poolId;
       if (a.scoreComponents && p.scoreComponents) {
         const current = { ...a.scoreComponents };
         let last = scoreFromComponents(current);

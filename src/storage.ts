@@ -1,3 +1,4 @@
+import { blacklistHoldingMatch } from "./blacklist-match";
 import { buildObservationIndex, contextFromObservations } from "./score-observations";
 import { MarketCapEvidence, legacyMarketCapEvidence } from "./market-cap-types";
 import { resolveWorkspacePaths } from "./runtime-paths";
@@ -411,7 +412,7 @@ function createSqliteStorage(cwd: string): StorageAdapter {
       `SELECT rh.snapshot_id as snapshotId, rh.token_key as tokenKey, lower(e.entity_name) as entityKey, MAX(rh.balance_usd) as balanceUsd
        FROM raw_holdings rh
        INNER JOIN entities e ON e.id = rh.entity_id
-       LEFT JOIN token_blacklist bl ON bl.token_key = rh.token_key AND bl.is_active = 1
+       LEFT JOIN token_blacklist bl ON ${blacklistHoldingMatch("raw_holdings", "1")}
        WHERE rh.snapshot_id IN (${placeholders}) AND rh.balance_usd >= ? AND bl.id IS NULL
        GROUP BY rh.snapshot_id, rh.token_key, lower(e.entity_name)`,
     ).all(...snapshotIds, minBalanceUsd) as Array<{ snapshotId: number; tokenKey: string; entityKey: string; balanceUsd: number }>;
@@ -464,7 +465,7 @@ function createSqliteStorage(cwd: string): StorageAdapter {
          SELECT rh.snapshot_id as snapshotId, lower(e.entity_name) as entityKey
          FROM raw_holdings rh
          INNER JOIN entities e ON e.id = rh.entity_id
-         LEFT JOIN token_blacklist bl ON bl.token_key = rh.token_key AND bl.is_active = 1
+         LEFT JOIN token_blacklist bl ON ${blacklistHoldingMatch("raw_holdings", "1")}
          WHERE rh.snapshot_id IN (${placeholders})
            AND rh.token_key = ?
            AND rh.balance_usd >= ?
@@ -477,7 +478,7 @@ function createSqliteStorage(cwd: string): StorageAdapter {
        INNER JOIN entities e ON e.id = rh.entity_id
        INNER JOIN target_entities te
          ON te.snapshotId = rh.snapshot_id AND te.entityKey = lower(e.entity_name)
-       LEFT JOIN token_blacklist bl ON bl.token_key = rh.token_key AND bl.is_active = 1
+       LEFT JOIN token_blacklist bl ON ${blacklistHoldingMatch("raw_holdings", "1")}
        WHERE rh.snapshot_id IN (${placeholders})
          AND rh.balance_usd >= ?
          AND bl.id IS NULL
@@ -685,6 +686,21 @@ function createSqliteStorage(cwd: string): StorageAdapter {
       })();
     },
 
+    getPriorPoolAgeEvidence(snapshotId) {
+      const rows = db.prepare(`
+        SELECT token_key AS tokenKey, evidence FROM (
+          SELECT e.token_key, e.evidence,
+            ROW_NUMBER() OVER (PARTITION BY e.token_key ORDER BY e.snapshot_id DESC) AS rn
+          FROM snapshot_market_cap_evidence e
+          JOIN holding_snapshots s ON s.id = e.snapshot_id
+          JOIN (SELECT DISTINCT token_key FROM raw_holdings WHERE snapshot_id = ?) current_tokens
+            ON current_tokens.token_key = e.token_key
+          WHERE (s.id < ? AND s.status = 'success' OR s.id = ?)
+            AND json_type(e.evidence, '$.poolAge') = 'object'
+        ) WHERE rn = 1`).all(snapshotId, snapshotId, snapshotId) as Array<{ tokenKey: string; evidence: string }>;
+      return new Map(rows.map(({ tokenKey, evidence }) => [tokenKey, (JSON.parse(evidence) as MarketCapEvidence).poolAge!]));
+    },
+
     getSnapshotSummaries(): SnapshotRecord[] {
       return db
         .prepare(
@@ -811,7 +827,7 @@ function createSqliteStorage(cwd: string): StorageAdapter {
              FROM raw_holdings rh
              INNER JOIN entities e ON e.id = rh.entity_id
              LEFT JOIN token_blacklist bl
-               ON bl.token_key = rh.token_key AND bl.is_active = 1
+               ON ${blacklistHoldingMatch("raw_holdings", "1")}
              WHERE rh.snapshot_id = @snapshotId
                AND rh.balance_usd >= @minBalanceUsd
                AND bl.id IS NULL

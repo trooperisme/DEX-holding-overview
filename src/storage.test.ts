@@ -30,6 +30,50 @@ function rawHolding(snapshotId: number, entityId: number): RawHoldingRecord {
   };
 }
 
+test("legacy address blacklist follows one chain assignment and leaves ambiguous matches visible", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "dex-blacklist-test-"));
+  const previousDatabaseUrl = process.env.DATABASE_URL;
+  delete process.env.DATABASE_URL;
+  const storage = createStorage(cwd);
+  try {
+    const address = "0xfaba6f8e4a5e8ab82f62fe7c39859fa577269be3";
+    const legacy = `na:${address}`;
+    const ethereum = `1:${address}`;
+    const base = `8453:${address}`;
+    await storage.replaceEntities([{
+      entityName: "Test entity",
+      sourceUrl: "https://app.cielo.finance/bundles/101/portfolio",
+      resolvedLabel: "Test entity",
+      linkType: "bundle",
+      walletAddresses: [],
+    }]);
+    const [entity] = await storage.getEntities();
+    await storage.upsertBlacklist({
+      tokenKey: legacy, tokenSymbol: "ONDO", tokenName: "Ondo", networkName: "Unknown",
+      chainId: null, tokenAddress: address, reason: null,
+    });
+    const first = await storage.createSnapshot(1, "Cielo");
+    await storage.insertRawHoldingsForEntity(first, entity.id, [tokenHolding(first, entity.id)]);
+    assert.deepEqual(await storage.getOverview(first), []);
+
+    const second = await storage.createSnapshot(1, "Cielo");
+    await storage.insertRawHoldingsForEntity(second, entity.id, [
+      tokenHolding(second, entity.id),
+      tokenHolding(second, entity.id, { tokenKey: base, chainId: 8453, networkName: "Base" }),
+    ]);
+    assert.deepEqual(new Set((await storage.getOverview(second)).map(r => r.tokenKey)), new Set([ethereum, base]));
+
+    const [entry] = await storage.getBlacklist();
+    await storage.restoreBlacklist(entry.id);
+    assert.deepEqual((await storage.getOverview(first)).map(r => r.tokenKey), [ethereum]);
+  } finally {
+    await storage.close();
+    if (previousDatabaseUrl == null) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = previousDatabaseUrl;
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 function tokenHolding(snapshotId: number, entityId: number, input: Partial<RawHoldingRecord> = {}): RawHoldingRecord {
   return {
     snapshotId,
@@ -112,12 +156,27 @@ test("token aggregations collapse duplicate database rows for the same logical e
     await storage.insertRawHoldingsForEntity(nextSnapshot, firstId, [
       tokenHolding(nextSnapshot, firstId, { balance: "1500", balanceUsd: 160980.3054685639 }),
     ]);
-    await storage.updateSnapshotTokenMarketData(nextSnapshot, "1:0xfaba6f8e4a5e8ab82f62fe7c39859fa577269be3", {
+    const poolKey = "1:0xfaba6f8e4a5e8ab82f62fe7c39859fa577269be3";
+    const pool = {
+      poolId: "eth_test-pool",
+      createdAt: "2026-01-01T00:00:00Z",
+      observedAt: "2026-01-02T00:00:00Z",
+    };
+    const poolAge = {
+      ...pool, source: "geckoterminal" as const,
+      marketKey: "eth:0xfaba6f8e4a5e8ab82f62fe7c39859fa577269be3",
+      currentPool: pool, oldestPoolChanged: false,
+    };
+    await storage.updateSnapshotTokenMarketData(nextSnapshot, poolKey, {
       marketCap: null,
+      marketCapEvidence: {
+        status: "missing", source: "none", observedAt: null, differencePct: null,
+        coingecko: null, coinmarketcap: null, poolAge, poolLookupStatus: "found",
+      },
       liquidityUsd: null,
       volume24h: null,
       txns24h: null,
-      tokenAgeHours: null,
+      tokenAgeHours: 24,
     });
     await storage.updateSnapshot({
       id: nextSnapshot,
@@ -135,6 +194,17 @@ test("token aggregations collapse duplicate database rows for the same logical e
     assert.deepEqual(limitedHistory.map((point) => point.tokenAmount), [1500]);
     const [latestOverview] = await storage.getOverview(nextSnapshot, 111, 1, 11111, null);
     assert.equal(latestOverview?.marketCap, 1730000000);
+    assert.deepEqual(latestOverview?.marketCapEvidence?.poolAge, poolAge);
+
+    const subsequentSnapshot = await storage.createSnapshot(1, null);
+    await storage.insertRawHoldingsForEntity(subsequentSnapshot, firstId, [
+      tokenHolding(subsequentSnapshot, firstId),
+    ]);
+    await storage.close();
+    storage = createStorage(cwd);
+    assert.deepEqual((await storage.getPriorPoolAgeEvidence(subsequentSnapshot)).get(poolKey), poolAge);
+    assert.equal((await storage.getPriorPoolAgeEvidence(snapshot)).size, 0);
+
 
     const [enrichmentToken] = await storage.getSnapshotTokensForEnrichment(snapshot, 111, 1);
     assert.equal(enrichmentToken?.smwIn, 1);

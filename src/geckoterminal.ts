@@ -1,10 +1,13 @@
 import { canonicalAddress } from "./market-cap";
+import type { PoolObservation } from "./market-cap-types";
 export type GeckoTerminalMarketData = {
   marketCap: number | null;
   liquidityUsd: number | null;
   volume24h: number | null;
   txns24h: number | null;
   tokenAgeHours: number | null;
+  agePool?: PoolObservation;
+  indexed?: boolean;
 };
 
 type JsonRecord = Record<string, unknown>;
@@ -60,13 +63,6 @@ function emptyMarketData(): GeckoTerminalMarketData {
   };
 }
 
-function elapsedHours(createdAt: unknown): number | null {
-  if (typeof createdAt !== "string") return null;
-  const createdAtMs = Date.parse(createdAt);
-  if (!Number.isFinite(createdAtMs)) return null;
-  return Math.max(0, (Date.now() - createdAtMs) / 3_600_000);
-}
-
 function getH24Transactions(poolAttributes: JsonRecord): number | null {
   const h24 = asRecord(asRecord(poolAttributes.transactions)?.h24);
   if (!h24) return null;
@@ -78,26 +74,28 @@ function getH24Transactions(poolAttributes: JsonRecord): number | null {
 export function marketDataFromToken(
   token: JsonRecord,
   includedById: Map<string, JsonRecord>,
+  now = Date.now(),
 ): GeckoTerminalMarketData {
   const attributes = asRecord(token.attributes) || {};
   const relationship = asRecord(asRecord(token.relationships)?.top_pools);
   const poolReferences = Array.isArray(relationship?.data)
     ? relationship.data
     : [];
-  const pools = poolReferences
-    .map((reference) => {
-      const id = asRecord(reference)?.id;
-      return typeof id === "string" ? includedById.get(id) : undefined;
-    })
-    .filter((pool): pool is JsonRecord => Boolean(pool));
-  const bestPool = [...pools].sort((left, right) => {
-    const leftAttributes = asRecord(left.attributes) || {};
-    const rightAttributes = asRecord(right.attributes) || {};
-    return (
-      (asNumber(rightAttributes.reserve_in_usd) ?? 0) -
-      (asNumber(leftAttributes.reserve_in_usd) ?? 0)
-    );
-  })[0];
+  const pools = poolReferences.flatMap((reference) => {
+    const poolId = asRecord(reference)?.id;
+    if (typeof poolId !== "string") return [];
+    const pool = includedById.get(poolId);
+    return pool ? [{ poolId, attributes: asRecord(pool.attributes) || {} }] : [];
+  });
+  const bestPool = [...pools].sort((left, right) =>
+    (asNumber(right.attributes.reserve_in_usd) ?? 0) -
+    (asNumber(left.attributes.reserve_in_usd) ?? 0),
+  )[0];
+  const oldest = pools.flatMap(({ poolId, attributes }) => {
+    const createdAt = attributes.pool_created_at;
+    const timestamp = typeof createdAt === "string" ? Date.parse(createdAt) : NaN;
+    return Number.isFinite(timestamp) && timestamp <= now ? [{ poolId, timestamp }] : [];
+  }).sort((a, b) => a.timestamp - b.timestamp || a.poolId.localeCompare(b.poolId))[0];
   const poolAttributes = asRecord(bestPool?.attributes) || {};
 
   return {
@@ -106,18 +104,14 @@ export function marketDataFromToken(
     liquidityUsd: asNumber(poolAttributes.reserve_in_usd),
     volume24h: nestedNumber(poolAttributes.volume_usd, "h24"),
     txns24h: getH24Transactions(poolAttributes),
-    // Oldest returned top-pool timestamp is a pool-age proxy, not guaranteed first trade.
-    tokenAgeHours: (() => {
-      const dates = pools
-        .map((p) => asRecord(p.attributes)?.pool_created_at)
-        .filter(
-          (d): d is string =>
-            typeof d === "string" && Number.isFinite(Date.parse(d)),
-        );
-      return dates.length
-        ? elapsedHours(dates.sort((a, b) => Date.parse(a) - Date.parse(b))[0])
-        : null;
-    })(),
+    // This is the oldest returned pool, not a token launch timestamp.
+    tokenAgeHours: oldest ? (now - oldest.timestamp) / 3_600_000 : null,
+    agePool: oldest ? {
+      poolId: oldest.poolId,
+      createdAt: new Date(oldest.timestamp).toISOString(),
+      observedAt: new Date(now).toISOString(),
+    } : undefined,
+    indexed: true,
   };
 }
 
@@ -139,9 +133,13 @@ async function fetchBatch(
   const path = `/networks/${encodeURIComponent(networkId)}/tokens/multi/${addresses.map(encodeURIComponent).join(",")}`;
   const url = new URL(`${GECKO_TERMINAL_BASE_URL}${path}`);
   url.searchParams.set("include", "top_pools");
+  return fetchGeckoJson(url);
+}
+
+async function fetchGeckoJson(url: URL, attempts = GECKO_TERMINAL_MAX_ATTEMPTS): Promise<unknown> {
   let lastError: unknown = new Error("GeckoTerminal request failed");
 
-  for (let attempt = 0; attempt < GECKO_TERMINAL_MAX_ATTEMPTS; attempt += 1) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
     await waitForRequestSlot();
     let response: Response;
     try {
@@ -151,7 +149,7 @@ async function fetchBatch(
       });
     } catch (error) {
       lastError = error;
-      if (attempt < GECKO_TERMINAL_MAX_ATTEMPTS - 1)
+      if (attempt < attempts - 1)
         await wait(2_000 * 2 ** attempt);
       continue;
     }
@@ -166,7 +164,7 @@ async function fetchBatch(
         retryAfter != null && retryAfter > 0
           ? Math.min(30_000, retryAfter * 1_000)
           : 6_000 * 2 ** attempt;
-      if (attempt < GECKO_TERMINAL_MAX_ATTEMPTS - 1) await wait(delay);
+      if (attempt < attempts - 1) await wait(delay);
       continue;
     }
 
@@ -180,11 +178,13 @@ export async function fetchGeckoTerminalMarketData(
     tokenAddress: string;
     chainId: number | null;
     networkName: string;
+    geckoNetworkId?: string;
   }>,
+  onBatchError?: (networkId: string, count: number, reason: string) => void,
 ): Promise<Map<string, GeckoTerminalMarketData>> {
   const grouped = new Map<string, Set<string>>();
   for (const token of tokens) {
-    const networkId = toGeckoTerminalNetworkId(
+    const networkId = token.geckoNetworkId || toGeckoTerminalNetworkId(
       token.chainId,
       token.networkName,
     );
@@ -200,7 +200,9 @@ export async function fetchGeckoTerminalMarketData(
       let payload: JsonRecord | null;
       try {
         payload = asRecord(await fetchBatch(networkId, addressBatch));
-      } catch (_error) {
+        if (!Array.isArray(payload?.data)) throw new Error("Invalid GeckoTerminal response");
+      } catch (error) {
+        onBatchError?.(networkId, addressBatch.length, error instanceof Error ? error.message : "Request failed");
         // One failed or unsupported batch must not discard data from other networks.
         continue;
       }
@@ -236,6 +238,69 @@ export async function fetchGeckoTerminalMarketData(
   return results;
 }
 
+export async function fetchGeckoTerminalPlatforms(
+  platforms: Set<string>,
+  onError?: (reason: string) => void,
+): Promise<Map<string, string>> {
+  const matches = new Map<string, Set<string>>();
+  try {
+    // The catalog is paged. Use the provider's endpoint and a bounded page count.
+    for (let page = 1; page <= 5; page++) {
+      const url = new URL(`${GECKO_TERMINAL_BASE_URL}/networks`);
+      url.searchParams.set("page", String(page));
+      const payload = asRecord(await fetchGeckoJson(url, 1));
+      if (!Array.isArray(payload?.data)) throw new Error("Invalid GeckoTerminal network catalog");
+      for (const row of payload.data) {
+        const network = asRecord(row);
+        const platform = asRecord(network?.attributes)?.coingecko_asset_platform_id;
+        if (typeof platform !== "string" || !platforms.has(platform) ||
+          typeof network?.id !== "string" || !/^[a-z0-9_-]+$/.test(network.id)) continue;
+        if (!matches.has(platform)) matches.set(platform, new Set());
+        matches.get(platform)!.add(network.id);
+      }
+      if (!asRecord(payload.links)?.next) {
+        return new Map([...matches].flatMap(([platform, networks]) =>
+          networks.size === 1 ? [[platform, [...networks][0]]] : [],
+        ));
+      }
+    }
+    throw new Error("GeckoTerminal network catalog exceeded the page budget");
+  } catch (error) {
+    onError?.(error instanceof Error ? error.message : "Request failed");
+    return new Map();
+  }
+}
+
+// A search hit may suggest a network only when the pool explicitly references
+// the exact contract. An address appearing on multiple networks stays unresolved.
+export async function findGeckoTerminalNetwork(tokenAddress: string): Promise<
+  { status: "found"; network: string } | { status: "not-indexed" | "ambiguous" | "request-failed" }
+> {
+  const url = new URL(`${GECKO_TERMINAL_BASE_URL}/search/pools`);
+  url.searchParams.set("query", tokenAddress);
+  try {
+    const payload = asRecord(await fetchGeckoJson(url, 1));
+    if (!Array.isArray(payload?.data)) return { status: "request-failed" };
+    const suffix = `_${normalizeAddress(tokenAddress)}`;
+    const networks = new Set<string>();
+    for (const row of payload.data) {
+      const relationships = asRecord(asRecord(row)?.relationships);
+      for (const side of ["base_token", "quote_token"]) {
+        const token = asRecord(asRecord(relationships?.[side])?.data);
+        if (typeof token?.id !== "string" || token.type !== "token") continue;
+        const network = token.id.slice(0, -suffix.length);
+        if (/^[a-z0-9_-]+$/.test(network) && token.id.endsWith(suffix))
+          networks.add(network);
+      }
+    }
+    if (!networks.size) return { status: "not-indexed" };
+    if (networks.size > 1) return { status: "ambiguous" };
+    return { status: "found", network: [...networks][0] };
+  } catch {
+    return { status: "request-failed" };
+  }
+}
+
 const CHAIN_ID_MAP: Record<number, string> = {
   1: "eth",
   10: "optimism",
@@ -251,7 +316,8 @@ const CHAIN_ID_MAP: Record<number, string> = {
   59144: "linea",
   81457: "blast",
   34443: "mode",
-  999: "hyperliquid",
+  999: "hyperevm",
+  99901: "elysium",
   1151111081: "solana",
 };
 
@@ -263,9 +329,16 @@ const NETWORK_NAME_MAP: Record<string, string> = {
   "bnb chain": "bsc",
   ethereum: "eth",
   gnosis: "xdai",
-  hyperevm: "hyperliquid",
-  "hyper evm": "hyperliquid",
-  "hyperliquid evm": "hyperliquid",
+  hyperevm: "hyperevm",
+  "hyper evm": "hyperevm",
+  "hyperliquid evm": "hyperevm",
+  elysium: "elysium",
+  "elysium-kinetiq": "elysium",
+  "arbitrum-one": "arbitrum",
+  "optimistic-ethereum": "optimism",
+  "binance-smart-chain": "bsc",
+  "polygon-pos": "polygon_pos",
+  xdai: "xdai",
   linea: "linea",
   mode: "mode",
   optimism: "optimism",

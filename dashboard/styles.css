@@ -2490,3 +2490,12 @@ html[data-theme="dark"] body.zagreb-dashboard .trend-factor-table .is-neutral { 
   .zagreb-dashboard .signals-table .trend-factor-table :is(th, td):nth-child(1) { width: 36%; }
   .zagreb-dashboard .signals-table .trend-factor-table :is(th, td):nth-child(2) { width: 39%; }
 }
+
+
+.score-metadata-note {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.72rem;
+  line-height: 1.1;
+  font-weight: 500;
+}

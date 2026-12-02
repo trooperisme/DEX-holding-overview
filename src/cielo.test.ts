@@ -99,6 +99,31 @@ test("parseCieloPortfolioMarkdown strips image extensions from Solana token addr
   assert.equal(parsed.balances[0].tokenAddress, "9E86P5UzJT8rXpuXDBokbLyGbYzn3k7UHigBrpqFp777");
 });
 
+test("Cielo recovers canonical identity from proxied token logos and chain badges", () => {
+  const mint = "9Wm9uNUmJjaDt9BBsb93BNa3GtVSAV31HrQNWgQtbonk";
+  const proxyImage = (alt: string, target: string) =>
+    `![${alt}](https://app.cielo.finance/_next/image?url=${encodeURIComponent(target)}&w=256&q=75)`;
+  const parsed = parseCieloPortfolioMarkdown(`
+| Token | Amount Held | Price | USD Value |
+| --- | --- | --- | --- |
+| ${proxyImage(mint, `https://logos.cielo.finance/thumb/solana/${mint}.webp`)}<br>${proxyImage("bonk", "https://logos.cielo.finance/thumb/solana/bonk.webp")}<br>bHOSICO<br>Baby Hosico<br>9Wm9...bonk | 23.8M<br>bHOSICO<br>2.3868% | $0.5249 | $12,485,849.26 |
+| ${proxyImage("ETH", "https://logos.cielo.finance/thumb/base/ETH.webp")}<br>ETH<br>Ethereum | 1 | $2,500 | $2,500 |
+| ${proxyImage("ETH", "/ui/chains/ethereum.jpg")}<br>ETH<br>Ethereum | 1 | $2,500 | $2,500 |
+| ${proxyImage(mint, `https://example.com/thumb/solana/${mint}.webp`)}<br>FAKE | 3 | $1 | $3 |
+| ${proxyImage(mint, `https://logos.cielo.finance/thumb/solana/${mint}.webp`)}<br>${proxyImage("chain", "/ui/chains/base.jpg")}<br>CONFLICT | 1 | $5 | $5 |
+`);
+
+  assert.deepEqual(parsed.balances.map(({ tokenSymbol, chainId, tokenAddress }) =>
+    [tokenSymbol, chainId, tokenAddress]), [
+    ["BHOSICO", 1151111081, mint],
+    ["ETH", 8453, "0x0000000000000000000000000000000000000000"],
+    ["ETH", 1, "0x0000000000000000000000000000000000000000"],
+    ["FAKE", null, null],
+    ["CONFLICT", null, null],
+  ]);
+  assert.equal(parsed.balances[0].balanceUsd, 12485849.26);
+});
+
 test("parseCieloPortfolioMarkdown parses current Cielo br-separated token cells", () => {
   const parsed = parseCieloPortfolioMarkdown(`Total value: $234,328.09
 
@@ -151,7 +176,7 @@ test("fetchCieloPortfolio calls Firecrawl with the bundle URL and returns metada
   assert.equal(requests[0].url, "https://api.firecrawl.dev/v2/scrape");
   assert.equal(requests[0].body.url, "https://app.cielo.finance/bundles/101/portfolio");
   assert.equal(result.metadata.bundleId, "101");
-  assert.equal(result.metadata.parserVersion, "cielo-portfolio-v1");
+  assert.equal(result.metadata.parserVersion, "cielo-portfolio-v2");
 });
 
 test("fetchCieloPortfolio retries Firecrawl rate limits before succeeding", async () => {

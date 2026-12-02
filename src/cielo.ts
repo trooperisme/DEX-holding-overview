@@ -1,9 +1,9 @@
 import { TokenBalance } from "./types";
 import { getCieloProviderConfig } from "./holdings-provider";
 
-const CIELO_PARSER_VERSION = "cielo-portfolio-v1";
+const CIELO_PARSER_VERSION = "cielo-portfolio-v2";
 const EVM_ADDRESS_RE = /0x[a-fA-F0-9]{40}/;
-const SOLANA_ADDRESS_RE = /[1-9A-HJ-NP-Za-km-z]{32,44}/;
+const SOLANA_ADDRESS_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const EVM_NATIVE_TOKEN_ADDRESS = "0x0000000000000000000000000000000000000000";
 
 export type CieloParsedPortfolio = {
@@ -136,9 +136,42 @@ function inferChain(value: string): { networkName: string; chainId: number | nul
   if (/\bsolana\b|\bsol\b/.test(normalized)) return { networkName: "Solana", chainId: 1151111081 };
   if (/\barbitrum\b|\barb\b/.test(normalized)) return { networkName: "Arbitrum", chainId: 42161 };
   if (/\bbnb\b|\bbsc\b|\bbinance\b/.test(normalized)) return { networkName: "BNB", chainId: 56 };
+  if (/\belysium\b|\b99901\b/.test(normalized)) return { networkName: "Elysium", chainId: 99901 };
   if (normalized.includes("hyperevm") || normalized.includes("hyperliquid") || normalized.includes("hyper")) return { networkName: "HyperEVM", chainId: 999 };
   if (normalized.includes("robinhood")) return { networkName: "Robinhood", chainId: null };
   return { networkName: "Unknown", chainId: null };
+}
+
+function readCieloProxiedTokenImages(tokenCell: string) {
+  const chains = new Map<string, ReturnType<typeof inferChain>>();
+  const addresses = new Set<string>();
+
+  for (const src of extractUrls(tokenCell)) {
+    if (!src.startsWith("https://app.cielo.finance/_next/image?")) continue;
+    const target = new URL(src).searchParams.get("url") || "";
+    const logo = target.match(/^https:\/\/logos\.(?:cielo\.finance\/(?:thumb\/)?|uniwhales\.io\/)([a-z0-9-]+)\/([a-z0-9]+)\.(?:webp|png|jpe?g|svg)$/i);
+    const badge = target.match(/^\/ui\/chains\/([a-z0-9-]+)\.(?:webp|png|jpe?g|svg)$/i);
+    const slug = logo?.[1] || badge?.[1];
+    if (!slug) continue;
+
+    const chain = inferChain(slug);
+    if (chain.networkName === "Unknown") continue;
+    chains.set(chain.networkName, chain);
+
+    const address = logo?.[2];
+    if (!address) continue;
+    if (chain.networkName === "Solana" && SOLANA_ADDRESS_RE.test(address)) {
+      addresses.add(address);
+    } else if (chain.networkName !== "Solana" && address.match(EVM_ADDRESS_RE)?.[0] === address) {
+      addresses.add(address.toLowerCase());
+    }
+  }
+
+  return {
+    chain: chains.size === 1 ? chains.values().next().value : undefined,
+    tokenAddress: addresses.size === 1 ? addresses.values().next().value : undefined,
+    conflict: chains.size > 1 || addresses.size > 1,
+  };
 }
 
 function extractAddress(value: string): string | null {
@@ -147,7 +180,7 @@ function extractAddress(value: string): string | null {
   for (const url of extractUrls(value)) {
     const pathParts = new URL(url).pathname.split("/").filter(Boolean);
     const candidate = (pathParts.at(-1) || "").replace(/\.(webp|png|jpe?g|svg)$/i, "");
-    if (SOLANA_ADDRESS_RE.test(candidate) && candidate.length >= 32) return candidate;
+    if (SOLANA_ADDRESS_RE.test(candidate)) return candidate;
   }
   return null;
 }
@@ -293,11 +326,19 @@ export function parseCieloPortfolioMarkdown(markdown: string): CieloParsedPortfo
       const balanceUsd = parseUsd(cells[columns.value]);
       if (balanceUsd == null) continue;
 
-      const tokenIdentity = parseTokenIdentity(cells[columns.token], columns.symbol == null ? null : cells[columns.symbol]);
+      const tokenCell = cells[columns.token];
+      const tokenIdentity = parseTokenIdentity(tokenCell, columns.symbol == null ? null : cells[columns.symbol]);
       const rowSource = cells.join(" ");
-      const chainSource = columns.chain == null ? extractUrls(rowSource).join(" ") : cells[columns.chain];
-      const chain = inferChain(chainSource);
-      const tokenAddress = extractAddress(rowSource) || inferNativeTokenAddress(tokenIdentity.tokenSymbol, chain);
+      const columnChain = inferChain(columns.chain == null ? "" : cells[columns.chain]);
+      const images = readCieloProxiedTokenImages(tokenCell);
+      const hasColumnChain = columnChain.networkName !== "Unknown";
+      const conflict = images.conflict || (hasColumnChain && images.chain != null && images.chain.networkName !== columnChain.networkName);
+      const chain = conflict ? columnChain : images.chain ?? (
+        columns.chain == null ? inferChain(extractUrls(rowSource).join(" ")) : columnChain
+      );
+      const tokenAddress = conflict
+        ? null
+        : images.tokenAddress || extractAddress(rowSource) || inferNativeTokenAddress(tokenIdentity.tokenSymbol, chain);
       const amount = columns.amount == null ? "0" : parseAmount(cells[columns.amount]);
       const price = columns.price == null ? null : parseUsd(cells[columns.price]);
       balances.push({

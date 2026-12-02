@@ -1,3 +1,4 @@
+import { blacklistHoldingMatch } from "./blacklist-match";
 import { buildObservationIndex, contextFromObservations } from "./score-observations";
 import { MarketCapEvidence, legacyMarketCapEvidence } from "./market-cap-types";
 import { Pool, PoolClient } from "pg";
@@ -181,7 +182,7 @@ async function getEntityConvictionByTokenForSnapshots(snapshotIds: number[], min
        FROM ${table("raw_holdings")} rh
        INNER JOIN ${table("entities")} e ON e.id = rh.entity_id
        LEFT JOIN ${table("token_blacklist")} bl
-         ON bl.token_key = rh.token_key AND bl.is_active = true
+         ON ${blacklistHoldingMatch(table("raw_holdings"), "true")}
        WHERE rh.snapshot_id = ANY($1::bigint[]) AND rh.balance_usd >= $2 AND bl.id IS NULL
        GROUP BY rh.snapshot_id, rh.token_key, lower(e.entity_name)
      ),
@@ -225,7 +226,7 @@ async function getEntityConvictionForTokenAtSnapshots(
        FROM ${table("raw_holdings")} rh
        INNER JOIN ${table("entities")} e ON e.id = rh.entity_id
        LEFT JOIN ${table("token_blacklist")} bl
-         ON bl.token_key = rh.token_key AND bl.is_active = true
+         ON ${blacklistHoldingMatch(table("raw_holdings"), "true")}
        WHERE rh.snapshot_id = ANY($1::bigint[])
          AND rh.token_key = $2
          AND rh.balance_usd >= $3
@@ -240,7 +241,7 @@ async function getEntityConvictionForTokenAtSnapshots(
        INNER JOIN target_entities te
          ON te.snapshot_id = rh.snapshot_id AND te.entity_key = lower(e.entity_name)
        LEFT JOIN ${table("token_blacklist")} bl
-         ON bl.token_key = rh.token_key AND bl.is_active = true
+         ON ${blacklistHoldingMatch(table("raw_holdings"), "true")}
        WHERE rh.snapshot_id = ANY($1::bigint[])
          AND rh.balance_usd >= $3
          AND bl.id IS NULL
@@ -709,6 +710,20 @@ export function createPostgresStorage(): StorageAdapter {
       });
     },
 
+    async getPriorPoolAgeEvidence(snapshotId) {
+      await ensureMarketCapEvidenceTable();
+      const { rows } = await getPool().query(`
+        SELECT DISTINCT ON (e.token_key) e.token_key AS "tokenKey", e.evidence
+        FROM ${table("snapshot_market_cap_evidence")} e
+        JOIN ${table("holding_snapshots")} s ON s.id = e.snapshot_id
+        JOIN (SELECT DISTINCT token_key FROM ${table("raw_holdings")} WHERE snapshot_id = $1) current_tokens
+          ON current_tokens.token_key = e.token_key
+        WHERE (s.id < $1 AND s.status = 'success' OR s.id = $1)
+          AND jsonb_typeof(e.evidence->'poolAge') = 'object'
+        ORDER BY e.token_key, e.snapshot_id DESC`, [snapshotId]);
+      return new Map(rows.map(({ tokenKey, evidence }) => [String(tokenKey), (evidence as MarketCapEvidence).poolAge!]));
+    },
+
     async getSnapshotSummaries(): Promise<SnapshotRecord[]> {
       const result = await getPool().query(
         `SELECT id, status, zapper_key_label, total_entities, entities_completed, entities_failed,
@@ -833,7 +848,7 @@ export function createPostgresStorage(): StorageAdapter {
            FROM ${table("raw_holdings")} rh
            INNER JOIN ${table("entities")} e ON e.id = rh.entity_id
            LEFT JOIN ${table("token_blacklist")} bl
-             ON bl.token_key = rh.token_key AND bl.is_active = true
+             ON ${blacklistHoldingMatch(table("raw_holdings"), "true")}
            WHERE rh.snapshot_id = $1
              AND rh.balance_usd >= $2
              AND bl.id IS NULL

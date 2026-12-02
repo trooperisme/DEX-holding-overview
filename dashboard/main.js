@@ -361,10 +361,56 @@ function fmtDateShort(value) {
 }
 
 function fmtTokenAge(value) {
-  if (value == null || !Number.isFinite(Number(value))) return "Pending";
+  if (value == null || !Number.isFinite(Number(value))) return "Unavailable";
   const numeric = Number(value);
   if (numeric < 24) return `${numeric.toFixed(1)}h`;
   return `${(numeric / 24).toFixed(1)}d`;
+}
+
+const MARKET_NETWORK_LABELS = {
+  eth: "Ethereum", ethereum: "Ethereum", base: "Base",
+  hyperevm: "HyperEVM", elysium: "Elysium", "elysium-kinetiq": "Elysium",
+  bsc: "BNB Chain", "binance-smart-chain": "BNB Chain",
+  "arbitrum-one": "Arbitrum", "optimistic-ethereum": "Optimism",
+  polygon_pos: "Polygon", "polygon-pos": "Polygon",
+};
+
+function getMarketNetwork(row) {
+  const holdingNetwork = String(row.networkName || "").trim();
+  if (holdingNetwork && holdingNetwork.toLowerCase() !== "unknown") {
+    return { label: holdingNetwork, inferred: false };
+  }
+  const evidence = row.marketCapEvidence;
+  const resolved = evidence?.poolNetwork || evidence?.poolAge?.marketKey.split(":")[0] || evidence?.resolvedPlatform;
+  return resolved
+    ? { label: Object.hasOwn(MARKET_NETWORK_LABELS, resolved) ? MARKET_NETWORK_LABELS[resolved] : resolved, inferred: true }
+    : { label: row.tokenAddress ? "Chain unresolved" : "No contract ID", inferred: false };
+}
+
+function marketCapLabel(row) {
+  if (row.marketCapEvidence?.status === "conflict") return "Conflicting sources";
+  return Number(row.marketCap) > 0 ? fmtUsd(row.marketCap) : "Unavailable";
+}
+
+function poolAgeTitle(row) {
+  const age = row.marketCapEvidence?.poolAge;
+  if (age) {
+    return `Oldest observed pool created ${fmtDate(age.createdAt)} · ${age.poolId} · GeckoTerminal`;
+  }
+  const status = row.marketCapEvidence?.poolLookupStatus;
+  if (status === "deferred") return "Pool lookup deferred to a later scan.";
+  if (status === "request-failed") return "Pool provider request failed during the scan.";
+  if (Number.isFinite(row.tokenAgeHours)) return "Age of the oldest pool returned for this snapshot.";
+  return "Pool age was unavailable in this snapshot.";
+}
+
+function scoreMetadataGaps(row) {
+  const gaps = [];
+  if (!(Number(row.marketCap) > 0) || ["legacy", "conflict", "missing"].includes(row.marketCapEvidence?.status)) gaps.push("usable market cap");
+  if (row.tokenAgeHours == null) gaps.push("pool age");
+  if (row.liquidityUsd == null) gaps.push("liquidity");
+  if (row.volume24h == null) gaps.push("volume");
+  return gaps;
 }
 
 function fmtDeltaPct(value) {
@@ -1125,12 +1171,16 @@ function renderTableDetailRail() {
     <div class="table-detail-rail__metrics">
       <div><span>Holdings</span><strong>${escapeHtml(fmtUsd(row.holdingsUsd))}</strong></div>
       <div><span>SMW In</span><strong>${escapeHtml(String(row.smwIn))}</strong></div>
-      <div><span>Market cap</span><strong>${escapeHtml(fmtUsdOrDash(row.marketCap))}</strong></div>
+      <div><span>Market cap</span><strong>${escapeHtml(marketCapLabel(row))}</strong></div>
       <div><span>Liquidity</span><strong>${escapeHtml(fmtUsdOrDash(row.liquidityUsd))}</strong></div>
     </div>
     <div class="table-detail-rail__section">
       <span>Favorite entities</span>
       <p>${favorites.length ? escapeHtml(favorites.join(", ")) : "No favorite entity holds this token."}</p>
+    </div>
+    <div class="table-detail-rail__section">
+      <span>Score inputs</span>
+      <p>${escapeHtml(scoreMetadataGaps(row).length ? `Score uses defaults for ${scoreMetadataGaps(row).join(", ")}.` : "Market inputs available for this score.")}</p>
     </div>
     <div class="table-detail-rail__section">
       <span>Detail availability</span>
@@ -1166,7 +1216,13 @@ function renderTable() {
     .map((row) => {
       const isOpen = row.tokenKey === state.openTokenKey;
       const displayTokenName = getDisplayTokenName(row);
-      const networkBadge = row.networkName ? `<span class="network-badge">${escapeHtml(row.networkName)}</span>` : "";
+      const network = getMarketNetwork(row);
+      const inferredTitle = "Chain matched from market data by exact contract. The holdings feed omitted the chain.";
+      const networkBadge = network.inferred || (row.networkName && row.networkName.toLowerCase() !== "unknown")
+        ? `<span class="network-badge"${network.inferred ? ` title="${inferredTitle}"` : ""}>${escapeHtml(network.label)}${network.inferred ? " · Resolved" : ""}</span>`
+        : `<span class="chain-text">${escapeHtml(network.label)}</span>`;
+      const gaps = scoreMetadataGaps(row);
+      const gapNote = gaps.length ? `Score uses defaults for ${gaps.join(", ")}.` : "";
       const copyButton = row.tokenAddress
         ? `
             <button
@@ -1196,10 +1252,10 @@ function renderTable() {
               <strong title="${escapeHtml(displayTokenName)}">${escapeHtml(displayTokenName)}${row.favoriteEntityCount > 0 ? ` <span class="favorite-entity-count" title="${row.favoriteEntityCount} starred holder${row.favoriteEntityCount === 1 ? "" : "s"}">⭐${row.favoriteEntityCount > 1 ? `×${row.favoriteEntityCount}` : ""}</span>` : ""}</strong>
             </div>
           </td>
-          <td class="metric-cell metric-cell--score">${buildMetricCell(row.score, scoreMax, fmtScore)}</td>
-          <td>${escapeHtml(fmtUsdOrDash(row.marketCap))}</td>
-          <td>${networkBadge || '<span class="chain-text">Unknown</span>'}</td>
-          <td>${escapeHtml(fmtTokenAge(row.tokenAgeHours))}</td>
+          <td class="metric-cell metric-cell--score">${buildMetricCell(row.score, scoreMax, fmtScore)}${gapNote ? `<small class="score-metadata-note" title="${escapeHtml(gapNote)}" aria-label="${escapeHtml(gapNote)}">Limited data</small>` : ""}</td>
+          <td>${escapeHtml(marketCapLabel(row))}</td>
+          <td>${networkBadge}</td>
+          <td title="${escapeHtml(poolAgeTitle(row))}">${escapeHtml(fmtTokenAge(row.tokenAgeHours))}</td>
           <td class="metric-cell metric-cell--holdings">${buildMetricCell(row.holdingsUsd, holdingsUsdMax, fmtUsd)}</td>
           <td class="metric-cell metric-cell--smw">${buildMetricCell(row.smwIn, smwInMax, String)}</td>
           <td>

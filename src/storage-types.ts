@@ -1,4 +1,4 @@
-import type { MarketCapEvidence } from "./market-cap-types";
+import type { MarketCapEvidence, PoolAgeEvidence } from "./market-cap-types";
 import {
   EntityFetchRunRecord,
   EntityRecord,
@@ -59,6 +59,7 @@ export type StorageAdapter = {
     txns24h: number | null;
     tokenAgeHours: number | null;
   }): StorageResult<void>;
+  getPriorPoolAgeEvidence(snapshotId: number): StorageResult<Map<string, PoolAgeEvidence>>;
   getSnapshotSummaries(): StorageResult<SnapshotRecord[]>;
   getLatestSnapshot(): StorageResult<SnapshotRecord | null>;
   getLatestTrenchIndex(): StorageResult<TrenchIndexSnapshot | null>;
