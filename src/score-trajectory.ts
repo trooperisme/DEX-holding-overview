@@ -49,7 +49,13 @@ export async function loadScoreHistory(
   const [knownKey] = knownKeys;
   // Solana addresses are case-sensitive, even though earlier token keys were lowercased.
   const addressVariants = new Set(candidates.map(row => row.tokenAddress));
-  if (knownKeys.size !== 1 || (!evm && addressVariants.size !== 1) ||
+  const networkName = (row: { networkName: string }) => row.networkName.trim().toLowerCase();
+  const knownNetworks = new Set(candidates.filter(row => row.tokenKey === knownKey).map(networkName));
+  const legacyNetworkConflict = candidates.some(row => {
+    const network = networkName(row);
+    return row.tokenKey === legacyKey && network !== "" && network !== "unknown" && !knownNetworks.has(network);
+  });
+  if (knownKeys.size !== 1 || legacyNetworkConflict || (!evm && addressVariants.size !== 1) ||
       (tokenKey !== legacyKey && tokenKey !== knownKey)) return load(tokenKey);
 
   const alternateKey = tokenKey === legacyKey ? knownKey : legacyKey;

@@ -108,6 +108,7 @@ test("overview and score history preserve scoring across token identities", asyn
     const aeroSnapshots: number[] = [];
     const ambiguousAddress = "0x2222222222222222222222222222222222222222";
     const ambiguousChains = [1, null, 8453];
+    const namedNetworkAddress = "0x3333333333333333333333333333333333333333";
     const solanaAddress = "Abcdefghijkmnpqrstuvwxyz123456789ABC";
     const solanaChains = [1151111081, null, 1151111081];
     for (const [tokenKey, chainId, networkName, balanceUsd] of [
@@ -133,14 +134,21 @@ test("overview and score history preserve scoring across token identities", asyn
         tokenAddress: solanaAddress,
         networkName: solanaChain ? "Solana" : "Unknown",
       };
-      await storage.insertRawHoldingsForEntity(id, entity.id, [ambiguousHolding, solanaHolding, {
+      const namedNetworkHolding = {
+        ...tokenHolding(id, entity.id),
+        tokenKey: `${chainId ?? "na"}:${namedNetworkAddress}`,
+        chainId,
+        tokenAddress: namedNetworkAddress,
+        networkName: chainId ? "Base" : "Robinhood",
+      };
+      await storage.insertRawHoldingsForEntity(id, entity.id, [ambiguousHolding, solanaHolding, namedNetworkHolding, {
         ...tokenHolding(id, entity.id),
         tokenKey, chainId, networkName, balanceUsd,
         tokenSymbol: "AERO", tokenName: "Aerodrome", tokenAddress: aeroAddress,
       }]);
       await storage.updateSnapshot({
         id, status: "success", entitiesCompleted: 1, entitiesFailed: 0,
-        totalRows: 3, finishedAt: new Date().toISOString(),
+        totalRows: 4, finishedAt: new Date().toISOString(),
       });
     }
     await storage.addFavoriteEntity("Crypto Andrew");
@@ -193,6 +201,7 @@ test("overview and score history preserve scoring across token identities", asyn
         [aeroLegacy, aeroSnapshots[1], 2, aeroSnapshots.slice(0, 2)],
         [aeroBase, aeroSnapshots[2], 1, aeroSnapshots.slice(2)],
         [`8453:${ambiguousAddress}`, aeroSnapshots[2], 10, aeroSnapshots.slice(2)],
+        [`8453:${namedNetworkAddress}`, aeroSnapshots[2], 10, [aeroSnapshots[0], aeroSnapshots[2]]],
         [`1151111081:${solanaAddress.toLowerCase()}`, aeroSnapshots[2], 10, aeroSnapshots],
       ] as const) {
         const query = new URLSearchParams({ tokenKey, snapshotId: String(asOf), limit: String(limit) });

@@ -966,8 +966,8 @@ export function createPostgresStorage(): StorageAdapter {
     },
 
     async getScoreHistoryContractKeys(address) {
-      const { rows } = await getPool().query<{ tokenKey: string; tokenAddress: string }>(
-        `SELECT DISTINCT token_key AS "tokenKey", token_address AS "tokenAddress"
+      const { rows } = await getPool().query<{ tokenKey: string; tokenAddress: string; networkName: string }>(
+        `SELECT DISTINCT token_key AS "tokenKey", token_address AS "tokenAddress", network_name AS "networkName"
          FROM ${table("raw_holdings")}
          WHERE right(token_key, length($1) + 1) = ':' || $1
            AND lower(token_address) = $1

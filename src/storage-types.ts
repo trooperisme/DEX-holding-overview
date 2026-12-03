@@ -74,7 +74,7 @@ export type StorageAdapter = {
     favoriteEntityNames?: string[],
   ): StorageResult<TokenOverviewRow[]>;
   getTokenHolders(snapshotId: number, tokenKey: string, minBalanceUsd?: number): StorageResult<TokenHolderRow[]>;
-  getScoreHistoryContractKeys(address: string): StorageResult<Array<{ tokenKey: string; tokenAddress: string }>>;
+  getScoreHistoryContractKeys(address: string): StorageResult<Array<{ tokenKey: string; tokenAddress: string; networkName: string }>>;
   getTokenScoreHistory(
     tokenKey: string,
     minBalanceUsd?: number,
