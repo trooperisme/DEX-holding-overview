@@ -965,6 +965,18 @@ export function createPostgresStorage(): StorageAdapter {
       }));
     },
 
+    async getScoreHistoryContractKeys(address) {
+      const { rows } = await getPool().query<{ tokenKey: string; tokenAddress: string; networkName: string }>(
+        `SELECT DISTINCT token_key AS "tokenKey", token_address AS "tokenAddress", network_name AS "networkName"
+         FROM ${table("raw_holdings")}
+         WHERE right(token_key, length($1) + 1) = ':' || $1
+           AND lower(token_address) = $1
+           AND EXISTS (SELECT 1 FROM ${table("raw_holdings")} WHERE token_key = 'na:' || $1)`,
+        [address],
+      );
+      return rows;
+    },
+
     async getTokenScoreHistory(tokenKey: string, minBalanceUsd = 111, favoriteEntityNames: string[] = [], limit: number | null = null, asOfSnapshotId: number | null = null): Promise<TokenScorePoint[]> {
       const favoriteEntityKeys = normalizeFavoriteEntityKeys(favoriteEntityNames);
       const historyLimit = Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.min(100, Math.trunc(Number(limit))) : null;

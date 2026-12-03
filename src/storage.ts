@@ -945,6 +945,14 @@ function createSqliteStorage(cwd: string): StorageAdapter {
         .all(snapshotId, tokenKey, minBalanceUsd) as TokenHolderRow[];
     },
 
+    getScoreHistoryContractKeys(address) {
+      return db.prepare(`SELECT DISTINCT token_key AS tokenKey, token_address AS tokenAddress, network_name AS networkName
+        FROM raw_holdings
+        WHERE substr(token_key, -(length(?) + 1)) = ':' || ?
+          AND lower(token_address) = ?
+          AND EXISTS (SELECT 1 FROM raw_holdings WHERE token_key = 'na:' || ?)`).all(address, address, address, address) as Array<{ tokenKey: string; tokenAddress: string; networkName: string }>;
+    },
+
     getTokenScoreHistory(tokenKey: string, minBalanceUsd = 111, favoriteEntityNames: string[] = [], limit: number | null = null, asOfSnapshotId: number | null = null): TokenScorePoint[] {
       const favoriteEntityKeys = normalizeFavoriteEntityKeys(favoriteEntityNames);
       const historyLimit = Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.min(100, Math.trunc(Number(limit))) : null;
