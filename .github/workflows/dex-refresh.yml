@@ -3,9 +3,8 @@ run-name: ${{ inputs.requestId && format('Manual scan {0}', inputs.requestId) ||
 
 on:
   schedule:
-    # Run at 02:17 in Vietnam; minute 17 avoids the top-of-hour load.
-    - cron: "17 2 * * *"
-      timezone: "Asia/Ho_Chi_Minh"
+    # 19:17 UTC is 02:17 the following day in Vietnam (UTC+7).
+    - cron: "17 19 * * *"
   workflow_dispatch:
     inputs:
       requestId:
