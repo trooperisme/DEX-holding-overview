@@ -73,7 +73,7 @@ function getSessionCookie(header: string | string[] | undefined): string {
   return sessionCookie.split(";")[0];
 }
 
-test("overview API applies favorite entity scoring", async () => {
+test("overview and score history preserve scoring across token identities", async () => {
   const originalCwd = process.cwd();
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "dex-overview-api-test-"));
   const previousDatabaseUrl = process.env.DATABASE_URL;
@@ -102,6 +102,47 @@ test("overview API applies favorite entity scoring", async () => {
       totalRows: 1,
       finishedAt: new Date().toISOString(),
     });
+    const aeroAddress = "0x940181a94a35a4569e4529a3cdfb74e38fd98631";
+    const aeroBase = `8453:${aeroAddress}`;
+    const aeroLegacy = `na:${aeroAddress}`;
+    const aeroSnapshots: number[] = [];
+    const ambiguousAddress = "0x2222222222222222222222222222222222222222";
+    const ambiguousChains = [1, null, 8453];
+    const solanaAddress = "Abcdefghijkmnpqrstuvwxyz123456789ABC";
+    const solanaChains = [1151111081, null, 1151111081];
+    for (const [tokenKey, chainId, networkName, balanceUsd] of [
+      [aeroBase, 8453, "Base", 1000],
+      [aeroLegacy, null, "Unknown", 2000],
+      [aeroBase, 8453, "Base", 3000],
+    ] as const) {
+      const id = await storage.createSnapshot(1, null);
+      aeroSnapshots.push(id);
+      const fixtureIndex = aeroSnapshots.length - 1;
+      const ambiguousChain = ambiguousChains[fixtureIndex];
+      const solanaChain = solanaChains[fixtureIndex];
+      const ambiguousHolding = {
+        ...tokenHolding(id, entity.id),
+        tokenKey: `${ambiguousChain ?? "na"}:${ambiguousAddress}`,
+        chainId: ambiguousChain,
+        tokenAddress: ambiguousAddress,
+      };
+      const solanaHolding = {
+        ...tokenHolding(id, entity.id),
+        tokenKey: `${solanaChain ?? "na"}:${solanaAddress.toLowerCase()}`,
+        chainId: solanaChain,
+        tokenAddress: solanaAddress,
+        networkName: solanaChain ? "Solana" : "Unknown",
+      };
+      await storage.insertRawHoldingsForEntity(id, entity.id, [ambiguousHolding, solanaHolding, {
+        ...tokenHolding(id, entity.id),
+        tokenKey, chainId, networkName, balanceUsd,
+        tokenSymbol: "AERO", tokenName: "Aerodrome", tokenAddress: aeroAddress,
+      }]);
+      await storage.updateSnapshot({
+        id, status: "success", entitiesCompleted: 1, entitiesFailed: 0,
+        totalRows: 3, finishedAt: new Date().toISOString(),
+      });
+    }
     await storage.addFavoriteEntity("Crypto Andrew");
     await storage.close();
 
@@ -146,6 +187,20 @@ test("overview API applies favorite entity scoring", async () => {
       assert.equal(point.score, payload.rows[0].score);
       assert.equal(point.trajectory.direction, "insufficient");
 
+
+      for (const [tokenKey, asOf, limit, expected] of [
+        [aeroBase, aeroSnapshots[2], 2, aeroSnapshots.slice(1)],
+        [aeroLegacy, aeroSnapshots[1], 2, aeroSnapshots.slice(0, 2)],
+        [aeroBase, aeroSnapshots[2], 1, aeroSnapshots.slice(2)],
+        [`8453:${ambiguousAddress}`, aeroSnapshots[2], 10, aeroSnapshots.slice(2)],
+        [`1151111081:${solanaAddress.toLowerCase()}`, aeroSnapshots[2], 10, aeroSnapshots],
+      ] as const) {
+        const query = new URLSearchParams({ tokenKey, snapshotId: String(asOf), limit: String(limit) });
+        const response = await request(server, `/api/token-score-history?${query}`, { headers: { cookie: sessionCookie } });
+        assert.equal(response.status, 200);
+        const rows = JSON.parse(response.body).rows;
+        assert.deepEqual(rows.map((row: { snapshotId: number }) => row.snapshotId), expected);
+      }
 
       const oldClientOverride = await request(
         server,

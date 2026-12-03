@@ -1,4 +1,5 @@
 import { scoreFromComponents } from "./scoring";
+import type { StorageAdapter } from "./storage-types";
 import type { TokenScorePoint } from "./types";
 export type ScoreTrajectory = {
   direction: "rising" | "falling" | "flat" | "insufficient";
@@ -23,6 +24,43 @@ const GROUPS: Array<[string, string[]]> = [
 function time(p: TokenScorePoint): number {
   return Date.parse(p.snapshotFinishedAt || p.snapshotCreatedAt);
 }
+export async function loadScoreHistory(
+  storage: StorageAdapter,
+  tokenKey: string,
+  minBalanceUsd: number,
+  favorites: string[],
+  limit: number | null,
+  asOfSnapshotId: number | null,
+): Promise<TokenScorePoint[]> {
+  const load = (key: string, count = limit) =>
+    storage.getTokenScoreHistory(key, minBalanceUsd, favorites, count, asOfSnapshotId);
+  const [chain, address] = tokenKey.split(":");
+  const evm = /^0x[0-9a-f]{40}$/.test(address);
+  const solana = /^[1-9a-z]{32,44}$/.test(address);
+  if ((!evm && !solana) || /^0x0{40}$/.test(address) || !/^(na|[0-9]+)$/.test(chain)) {
+    return load(tokenKey);
+  }
+
+  const legacyKey = `na:${address}`;
+  const candidates = await storage.getScoreHistoryContractKeys(address);
+  const knownKeys = new Set(candidates
+    .filter(row => /^[0-9]+:/.test(row.tokenKey))
+    .map(row => row.tokenKey));
+  const [knownKey] = knownKeys;
+  // Solana addresses are case-sensitive, even though earlier token keys were lowercased.
+  const addressVariants = new Set(candidates.map(row => row.tokenAddress));
+  if (knownKeys.size !== 1 || (!evm && addressVariants.size !== 1) ||
+      (tokenKey !== legacyKey && tokenKey !== knownKey)) return load(tokenKey);
+
+  const alternateKey = tokenKey === legacyKey ? knownKey : legacyKey;
+  const [primary, alternate] = await Promise.all([load(tokenKey), load(alternateKey)]);
+  // Keep one reported score per snapshot, favoring the key selected in the overview.
+  const bySnapshot = new Map(alternate.map(point => [point.snapshotId, point]));
+  for (const point of primary) bySnapshot.set(point.snapshotId, point);
+  const points = [...bySnapshot.values()].sort((a, b) => a.snapshotId - b.snapshotId);
+  return limit == null ? points : points.slice(-limit);
+}
+
 export function withScoreTrajectories<T extends TokenScorePoint>(
   points: T[],
 ): T[] {
@@ -77,6 +115,7 @@ export function withScoreTrajectories<T extends TokenScorePoint>(
                   ? "Decline easing"
                   : "Falling steadily";
       trajectory.dataChanged =
+        a.tokenKey !== p.tokenKey ||
         Boolean(p.holdingDynamics?.coverageChanged) ||
         a.marketCapEvidence?.status !== p.marketCapEvidence?.status ||
         a.marketCapEvidence?.source !== p.marketCapEvidence?.source ||

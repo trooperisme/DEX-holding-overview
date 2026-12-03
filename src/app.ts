@@ -1,5 +1,5 @@
 import { queryMarketCap, coinGeckoPlatform, canonicalAddress, canQueryMarketCapToken } from "./market-cap";
-import { withScoreTrajectories } from "./score-trajectory";
+import { loadScoreHistory, withScoreTrajectories } from "./score-trajectory";
 import path from "node:path";
 import crypto from "node:crypto";
 import dotenv from "dotenv";
@@ -392,7 +392,7 @@ app.get("/api/token-score-history", async (req, res) => {
   try {
     const favoriteEntities = await storage.getFavoriteEntityNames();
     res.set("Cache-Control", "private, no-store").json({
-      rows: withScoreTrajectories(await storage.getTokenScoreHistory(tokenKey, minBalanceUsd, favoriteEntities, historyLimit == null ? null : historyLimit + 2, asOfSnapshotId)).slice(historyLimit == null ? 0 : -historyLimit),
+      rows: withScoreTrajectories(await loadScoreHistory(storage, tokenKey, minBalanceUsd, favoriteEntities, historyLimit == null ? null : historyLimit + 2, asOfSnapshotId)).slice(historyLimit == null ? 0 : -historyLimit),
     });
   } catch (error) {
     sendServerError(res, error);
