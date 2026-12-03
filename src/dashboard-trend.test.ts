@@ -97,3 +97,33 @@ test("successful snapshot load clears its own loading banner without hiding anot
   await vm.runInContext(`loadOverview({loadingLabel:'Loading snapshot…'})`,c);
   assert.equal(vm.runInContext('els.statusBanner.textContent',c),'Another operation');
 });
+
+test("clustered history labels leave space for both endpoints on the time axis", () => {
+  const c = dashboard();
+  c.points = [
+    ...Array.from({ length: 7 }, (_, i) => ({
+      snapshotId: 90 + i,
+      score: 200000 + i * 1000,
+      snapshotCreatedAt: new Date(Date.UTC(2026, 8, 1 + i)).toISOString(),
+    })),
+    { snapshotId: 173, score: 4900000, snapshotCreatedAt: "2026-12-03T09:25:30Z" },
+  ];
+  for (const width of [390, 1024]) {
+    c.document.documentElement = { clientWidth: width };
+    const html = vm.runInContext('buildScoreChart(points, "aero")', c);
+    const labels = [...html.matchAll(/<text class="score-chart__label" x="([\d.]+)" y="219" text-anchor="([^"]+)">\s*(#[^<]+)\s*<\/text>/g)];
+    assert.ok(labels.length >= 2);
+    const first = labels[0], last = labels.at(-1)!;
+    assert.match(first[3], /#90/);
+    assert.match(last[3], /#173/);
+    for (let i = 1; i < labels.length; i++) {
+      const previous = labels[i - 1], current = labels[i];
+      const previousWidth = previous[3].trim().length * 7;
+      const currentWidth = current[3].trim().length * 7;
+      const right = Number(previous[1]) + (previous[2] === "start" ? previousWidth : previousWidth / 2);
+      const left = Number(current[1]) - (current[2] === "end" ? currentWidth : currentWidth / 2);
+      assert.ok(left - right >= 12, "Time-axis labels overlap");
+    }
+    assert.equal((html.match(/class="score-chart__dot"/g) || []).length, 8);
+  }
+});

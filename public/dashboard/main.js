@@ -859,11 +859,26 @@ function buildScoreChart(points, tokenKey) {
   const pathPoints = points.map((point, index) => `${xFor(index).toFixed(2)},${yFor(point.score).toFixed(2)}`).join(" ");
 
   const yTicks = [maxScore, minScore + spread / 2, minScore].map(inverse);
-  const xLabels = width < 480
-    ? points.filter((_, index) => index === 0 || index === points.length - 1)
-    : points.length > 6
-    ? points.filter((_, index) => index === 0 || index === points.length - 1 || index === Math.floor((points.length - 1) / 2))
-    : points;
+  const labelWidth = (point) => (`#${point.snapshotId} · ${fmtDateShort(getPointTime(point))}`).length * 7;
+  const xLabels = [points[0]];
+  if (points.length > 1) {
+    const lastIndex = points.length - 1;
+    const lastLabelLeft = xFor(lastIndex) - labelWidth(points[lastIndex]);
+    let previousLabelRight = xFor(0) + labelWidth(points[0]);
+    // Reserve endpoint labels, then fit other labels by their actual time position.
+    if (width >= 480) {
+      for (let index = 1; index < lastIndex; index++) {
+        const halfWidth = labelWidth(points[index]) / 2;
+        const left = xFor(index) - halfWidth;
+        const right = xFor(index) + halfWidth;
+        if (left >= previousLabelRight + 16 && right <= lastLabelLeft - 16) {
+          xLabels.push(points[index]);
+          previousLabelRight = right;
+        }
+      }
+    }
+    xLabels.push(points[lastIndex]);
+  }
 
   return `
     <svg class="score-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="Score trend by snapshot start time using ${escapeHtml(state.trendScale)} scale">
