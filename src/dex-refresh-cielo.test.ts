@@ -32,6 +32,8 @@ test("runDexRefresh retries an inaccessible Cielo entity until the full batch su
     "CIELO_FIRECRAWL_RETRIES",
     "CIELO_FIRECRAWL_RATE_LIMIT_COOLDOWN_MS",
     "DATABASE_URL",
+    "COINGECKO_API_KEY",
+    "COINMARKETCAP_API_KEY",
   ] as const;
   const previousEnv = new Map(envKeys.map((key) => [key, process.env[key]]));
   const originalFetch = globalThis.fetch;
@@ -46,6 +48,8 @@ test("runDexRefresh retries an inaccessible Cielo entity until the full batch su
   process.env.CIELO_FIRECRAWL_RETRIES = "0";
   process.env.CIELO_FIRECRAWL_RATE_LIMIT_COOLDOWN_MS = "0";
   delete process.env.DATABASE_URL;
+  delete process.env.COINGECKO_API_KEY;
+  delete process.env.COINMARKETCAP_API_KEY;
 
   const storage = createStorage(process.cwd());
   await storage.replaceEntities([
