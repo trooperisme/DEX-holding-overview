@@ -2492,10 +2492,29 @@ html[data-theme="dark"] body.zagreb-dashboard .trend-factor-table .is-neutral { 
 }
 
 
-.score-metadata-note {
+.zagreb-dashboard table.signals-table { min-width: 1260px; }
+.signals-table > thead > tr > th:nth-child(2) { width: 210px; }
+.signals-table > thead > tr > th:nth-child(3) { width: 112px; }
+.signals-table > thead > tr > th:nth-child(4) { width: 185px; }
+.signals-table > thead > tr > th:nth-child(5) { width: 123px; }
+.signals-table > thead > tr > th:nth-child(6) { width: 112px; }
+.signals-table > thead > tr > th:nth-child(7) { width: 166px; }
+.signals-table > thead > tr > th:last-child { width: 147px; }
+
+.signal-market-cap-cell,
+.signal-chain-cell,
+.signal-chain-cell .network-badge,
+.signals-table > tbody > .signal-row > .metric-cell--holdings .metric-cell__value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.signal-chain-cell .network-badge {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.signals-table > tbody > .signal-row > .metric-cell--holdings .metric-cell__value {
   display: block;
-  margin-top: 2px;
-  font-size: 0.72rem;
-  line-height: 1.1;
-  font-weight: 500;
 }

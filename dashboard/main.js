@@ -361,7 +361,7 @@ function fmtDateShort(value) {
 }
 
 function fmtTokenAge(value) {
-  if (value == null || !Number.isFinite(Number(value))) return "Unavailable";
+  if (value == null || !Number.isFinite(Number(value))) return "NA";
   const numeric = Number(value);
   if (numeric < 24) return `${numeric.toFixed(1)}h`;
   return `${(numeric / 24).toFixed(1)}d`;
@@ -384,12 +384,12 @@ function getMarketNetwork(row) {
   const resolved = evidence?.poolNetwork || evidence?.poolAge?.marketKey.split(":")[0] || evidence?.resolvedPlatform;
   return resolved
     ? { label: Object.hasOwn(MARKET_NETWORK_LABELS, resolved) ? MARKET_NETWORK_LABELS[resolved] : resolved, inferred: true }
-    : { label: row.tokenAddress ? "Chain unresolved" : "No contract ID", inferred: false };
+    : null;
 }
 
 function marketCapLabel(row) {
   if (row.marketCapEvidence?.status === "conflict") return "Conflicting sources";
-  return Number(row.marketCap) > 0 ? fmtUsd(row.marketCap) : "Unavailable";
+  return Number(row.marketCap) > 0 ? fmtUsd(row.marketCap) : "NA";
 }
 
 function poolAgeTitle(row) {
@@ -1218,11 +1218,11 @@ function renderTable() {
       const displayTokenName = getDisplayTokenName(row);
       const network = getMarketNetwork(row);
       const inferredTitle = "Chain matched from market data by exact contract. The holdings feed omitted the chain.";
-      const networkBadge = network.inferred || (row.networkName && row.networkName.toLowerCase() !== "unknown")
-        ? `<span class="network-badge"${network.inferred ? ` title="${inferredTitle}"` : ""}>${escapeHtml(network.label)}${network.inferred ? " · Resolved" : ""}</span>`
-        : `<span class="chain-text">${escapeHtml(network.label)}</span>`;
-      const gaps = scoreMetadataGaps(row);
-      const gapNote = gaps.length ? `Score uses defaults for ${gaps.join(", ")}.` : "";
+      const networkBadge = network
+        ? `<span class="network-badge" title="${escapeHtml(network.inferred ? inferredTitle : network.label)}">${escapeHtml(network.label)}</span>`
+        : '<span class="chain-text">NA</span>';
+      const marketCap = marketCapLabel(row);
+      const marketCapText = row.marketCapEvidence?.status === "conflict" ? "NA" : marketCap;
       const copyButton = row.tokenAddress
         ? `
             <button
@@ -1252,11 +1252,11 @@ function renderTable() {
               <strong title="${escapeHtml(displayTokenName)}">${escapeHtml(displayTokenName)}${row.favoriteEntityCount > 0 ? ` <span class="favorite-entity-count" title="${row.favoriteEntityCount} starred holder${row.favoriteEntityCount === 1 ? "" : "s"}">⭐${row.favoriteEntityCount > 1 ? `×${row.favoriteEntityCount}` : ""}</span>` : ""}</strong>
             </div>
           </td>
-          <td class="metric-cell metric-cell--score">${buildMetricCell(row.score, scoreMax, fmtScore)}${gapNote ? `<small class="score-metadata-note" title="${escapeHtml(gapNote)}" aria-label="${escapeHtml(gapNote)}">Limited data</small>` : ""}</td>
-          <td>${escapeHtml(marketCapLabel(row))}</td>
-          <td>${networkBadge}</td>
+          <td class="metric-cell metric-cell--score">${buildMetricCell(row.score, scoreMax, fmtScore)}</td>
+          <td class="signal-market-cap-cell" title="${escapeHtml(marketCap)}">${escapeHtml(marketCapText)}</td>
+          <td class="signal-chain-cell">${networkBadge}</td>
           <td title="${escapeHtml(poolAgeTitle(row))}">${escapeHtml(fmtTokenAge(row.tokenAgeHours))}</td>
-          <td class="metric-cell metric-cell--holdings">${buildMetricCell(row.holdingsUsd, holdingsUsdMax, fmtUsd)}</td>
+          <td class="metric-cell metric-cell--holdings" title="${escapeHtml(fmtUsd(row.holdingsUsd))}">${buildMetricCell(row.holdingsUsd, holdingsUsdMax, fmtUsd)}</td>
           <td class="metric-cell metric-cell--smw">${buildMetricCell(row.smwIn, smwInMax, String)}</td>
           <td>
             <button class="danger-button" type="button" data-blacklist-key="${escapeHtml(row.tokenKey)}" ${state.pendingBlacklistKeys.has(row.tokenKey) ? "disabled aria-busy=\"true\"" : ""}>
