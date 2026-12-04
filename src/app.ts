@@ -1,18 +1,19 @@
 import { queryMarketCap, coinGeckoPlatform, canonicalAddress, canQueryMarketCapToken } from "./market-cap";
 import { loadScoreHistory, withScoreTrajectories } from "./score-trajectory";
 import path from "node:path";
-import crypto from "node:crypto";
 import dotenv from "dotenv";
 import express from "express";
 import { createAuthRouter, createPasswordProtection } from "./auth";
 import { fetchDexScreenerMarketData } from "./dexscreener";
 import { createRefreshJobManager } from "./refresh-jobs";
 import { createBackgroundRefresh } from "./background-refresh";
+import { createRefreshFallback, hasBearerToken } from "./refresh-fallback";
 import { resolveWorkspacePaths } from "./runtime-paths";
 import { SCORE_VERSION, withOpportunityScore } from "./scoring";
 import { getLatestUsableSnapshot } from "./snapshot-selection";
 import { isRunningSnapshotStale } from "./snapshot-reconciliation";
 import { createStorage } from "./storage";
+import { getLatestSuccessfulSnapshot } from "./storage-postgres";
 import { fetchTrenchIndex } from "./trench-index";
 import {
   SnapshotRecord,
@@ -33,16 +34,6 @@ app.disable("x-powered-by");
 app.set("trust proxy", 1);
 app.use(createAuthRouter());
 
-function hasAtlasToken(req: express.Request): boolean {
-  const expected = String(process.env.ATLAS_STATUS_TOKEN || "").trim();
-  const authorization = String(req.get("authorization") || "");
-  const provided = authorization.startsWith("Bearer ") ? authorization.slice("Bearer ".length).trim() : "";
-  if (!expected || !provided) return false;
-  const expectedDigest = crypto.createHash("sha256").update(expected).digest();
-  const providedDigest = crypto.createHash("sha256").update(provided).digest();
-  return crypto.timingSafeEqual(expectedDigest, providedDigest);
-}
-
 function vietnamDay(value: string | null): string | null {
   if (!value) return null;
   const time = new Date(value).getTime();
@@ -60,7 +51,7 @@ function todayInVietnam(): string {
 }
 
 app.get("/api/atlas-status", async (req, res) => {
-  if (!hasAtlasToken(req)) {
+  if (!hasBearerToken(req.get("authorization"), process.env.ATLAS_STATUS_TOKEN)) {
     res.status(401).json({ product: "dex", snapshotState: "unavailable" });
     return;
   }
@@ -82,6 +73,11 @@ app.get("/api/atlas-status", async (req, res) => {
     await storage?.close();
   }
 });
+
+app.get("/api/cron/dex-refresh", createRefreshFallback({
+  latestSuccessfulSnapshot: getLatestSuccessfulSnapshot,
+  startBackgroundRefresh: () => backgroundRefresh.start([], "fallback"),
+}));
 
 app.get("/favicon.ico", (_req, res) => {
   res.status(204).end();

@@ -1,5 +1,11 @@
 {
   "buildCommand": "npm run build",
+  "crons": [
+    {
+      "path": "/api/cron/dex-refresh",
+      "schedule": "0 22 * * *"
+    }
+  ],
   "functions": {
     "api/atlas-status.ts": {
       "maxDuration": 10
