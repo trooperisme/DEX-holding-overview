@@ -52,6 +52,16 @@ test("worker failure before scan reports failure instead of an old snapshot", ()
   assert.match(done.progress.errorMessage!, /before a completed snapshot/);
 });
 
+test("a successful fallback can reuse an earlier snapshot completed the same Vietnam day", () => {
+  const earlier: SnapshotRecord = { ...snapshot, status: "success",
+    createdAt: new Date(time - 120_000).toISOString(), finishedAt: new Date(time - 60_000).toISOString() };
+  const completed = { ...run, status: "completed", conclusion: "success" };
+  const fallback = workflowJob({ ...completed, display_title: "Vercel fallback request" }, [earlier]);
+  assert.equal(fallback.progress.status, "success");
+  assert.equal(fallback.progress.snapshotId, earlier.id);
+  assert.equal(workflowJob(completed, [earlier]).progress.status, "failed");
+});
+
 test("cancelled worker does not leave the UI running forever", () => {
   const done = workflowJob({ ...run, status: "completed", conclusion: "cancelled" }, [snapshot]);
   assert.equal(done.running, false);
@@ -67,6 +77,7 @@ test("concurrent manual requests dispatch once and reuse the pending worker", as
         const body = JSON.parse(String(init.body));
         assert.equal(body.ref, "main");
         assert.equal(body.return_run_details, true);
+        assert.equal(body.inputs.recovery, undefined);
         assert.match(body.inputs.requestId, /^[0-9a-f-]{36}$/);
         return new Response(JSON.stringify({ workflow_run_id: 42 }));
       }
@@ -78,6 +89,25 @@ test("concurrent manual requests dispatch once and reuse the pending worker", as
   assert.equal(first.running, true);
   assert.equal(second.jobId, "github-42");
   assert.equal((await service.status([]))?.jobId, "github-42");
+});
+
+test("fallback and dashboard requests share the same dispatch lock", async () => {
+  let dispatches = 0;
+  const service = createBackgroundRefresh({ store: memoryStore(), now: () => time, token: () => "test-only",
+    fetch: (async (url, init) => {
+      if (init?.method === "POST") {
+        dispatches++;
+        const body = JSON.parse(String(init.body));
+        assert.equal(body.inputs.recovery, true);
+        assert.match(body.inputs.requestId, /^[0-9a-f-]{36}$/);
+        return new Response(JSON.stringify({ workflow_run_id: 42 }));
+      }
+      return new Response(JSON.stringify(String(url).endsWith("/runs/42") ? run : { workflow_runs: [] }));
+    }) as typeof fetch,
+  });
+  const [, manual] = await Promise.all([service.start([], "fallback"), service.start([])]);
+  assert.equal(dispatches, 1);
+  assert.equal(manual.jobId, "github-42");
 });
 
 test("a scheduled run is reused without any manual dispatch", async () => {

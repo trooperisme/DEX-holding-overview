@@ -4,7 +4,8 @@ import {
   evaluateRefreshQuality,
   getRefreshQualityGateConfig,
 } from "./refresh-quality-gate";
-import { closePostgresPool } from "./storage-postgres";
+import { completedTodayInVietnam } from "./snapshot-freshness";
+import { closePostgresPool, getLatestSuccessfulSnapshot } from "./storage-postgres";
 import { createStorage } from "./storage";
 import { fetchTrenchIndex } from "./trench-index";
 
@@ -17,6 +18,14 @@ dotenv.config();
  * refresh finishes. The web server remains a separate service/process.
  */
 export async function runScheduledRefresh(): Promise<void> {
+  if (process.env.REFRESH_SKIP_IF_FRESH === "true") {
+    const snapshot = await getLatestSuccessfulSnapshot();
+    if (snapshot && completedTodayInVietnam(snapshot.completedAt)) {
+      console.log(`[scheduled-refresh] Snapshot #${snapshot.id} is already complete for today in Vietnam. Skipping scan.`);
+      return;
+    }
+  }
+
   const startedAt = new Date().toISOString();
   console.log(`[scheduled-refresh] Starting full scan at ${startedAt}.`);
 

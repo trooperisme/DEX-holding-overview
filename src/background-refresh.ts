@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { completedTodayInVietnam } from "./snapshot-freshness";
 import { getPostgresPool, withPostgresTransaction } from "./storage-postgres";
 import { RefreshJobState, SnapshotRecord, SnapshotStatus } from "./types";
 
@@ -8,6 +9,7 @@ const PENDING_TIMEOUT_MS = 15 * 60_000;
 type DispatchRecord = { id: string; createdAt: string; runId?: number; error?: string };
 export type WorkflowRun = {
   id: number; status: string; conclusion: string | null; display_title: string;
+  event?: string;
   created_at: string; updated_at: string; html_url: string;
 };
 export type BackgroundJob = RefreshJobState & { phase: "queued" | "preparing" | "fetching" | "finalizing" | "complete"; workerUrl?: string };
@@ -17,8 +19,14 @@ export function workflowJob(run: WorkflowRun, snapshots: SnapshotRecord[]): Back
   const queued = ["queued", "waiting", "requested", "pending"].includes(run.status);
   // The workflow's concurrency group permits only one scanner. Never attach an
   // older snapshot to a worker that has not reached the scan step yet.
-  const snapshot = snapshots.find(s => Date.parse(s.createdAt) >= Date.parse(run.created_at)
+  let snapshot = snapshots.find(s => Date.parse(s.createdAt) >= Date.parse(run.created_at)
     && (running || Date.parse(s.createdAt) <= Date.parse(run.updated_at)));
+  if (!snapshot && run.conclusion === "success"
+    && (run.event === "schedule" || run.display_title.startsWith("Vercel fallback "))) {
+    const finishedAt = new Date(run.updated_at);
+    snapshot = snapshots.find(s => s.status === "success" && Date.parse(s.finishedAt || s.createdAt) <= finishedAt.getTime()
+      && completedTodayInVietnam(new Date(s.finishedAt || s.createdAt), finishedAt));
+  }
   const processed = (snapshot?.entitiesCompleted || 0) + (snapshot?.entitiesFailed || 0);
   const phase = !running ? "complete" : queued ? "queued" : !snapshot ? "preparing"
     : processed >= snapshot.totalEntities ? "finalizing" : "fetching";
@@ -136,8 +144,8 @@ export function createBackgroundRefresh(options: {
       const [record, list] = await Promise.all([getStore().latest(), runs()]);
       return resolve(record, list, snapshots);
     },
-    async start(snapshots: SnapshotRecord[]): Promise<BackgroundJob> {
-      if (!token()) throw new Error("Manual scan needs DEX_GITHUB_ACTIONS_TOKEN configured on Vercel.");
+    async start(snapshots: SnapshotRecord[], trigger: "manual" | "fallback" = "manual"): Promise<BackgroundJob> {
+      if (!token()) throw new Error("Background scan needs DEX_GITHUB_ACTIONS_TOKEN configured on Vercel.");
       const result = await getStore().locked(async (previous, save) => {
         const existing = await resolve(previous, await runs(), snapshots);
         if (existing?.running) return { job: existing };
@@ -145,7 +153,9 @@ export function createBackgroundRefresh(options: {
         await save(record);
         try {
           const response = await github(`workflows/${WORKFLOW}/dispatches`, {
-            ref: "main", inputs: { requestId: record.id }, return_run_details: true,
+            ref: "main",
+            inputs: { requestId: record.id, ...(trigger === "fallback" ? { recovery: true } : {}) },
+            return_run_details: true,
           });
           if (Number.isSafeInteger(response.workflow_run_id)) record.runId = response.workflow_run_id;
         } catch (error) {

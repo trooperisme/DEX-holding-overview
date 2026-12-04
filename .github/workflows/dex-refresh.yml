@@ -1,5 +1,5 @@
 name: DEX holdings refresh
-run-name: ${{ inputs.requestId && format('Manual scan {0}', inputs.requestId) || 'Scheduled DEX holdings refresh' }}
+run-name: ${{ inputs.recovery && format('Vercel fallback {0}', inputs.requestId) || inputs.requestId && format('Manual scan {0}', inputs.requestId) || 'Scheduled DEX holdings refresh' }}
 
 on:
   schedule:
@@ -11,6 +11,10 @@ on:
         description: Dashboard scan request ID
         type: string
         required: false
+      recovery:
+        description: Skip the scan if today's Vietnam snapshot is already complete
+        type: boolean
+        default: false
 
 concurrency:
   group: dex-holding-refresh
@@ -59,4 +63,5 @@ jobs:
       - name: Run scheduled refresh
         env:
           NODE_ENV: production
+          REFRESH_SKIP_IF_FRESH: ${{ github.event_name == 'schedule' || inputs.recovery }}
         run: npm run refresh:scheduled
