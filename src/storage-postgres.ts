@@ -65,8 +65,9 @@ function getPool(): Pool {
 
 export async function getLatestSuccessfulSnapshot(): Promise<{ id: string; completedAt: Date } | null> {
   const result = await getPool().query<{ id: string; completedAt: Date }>(
-    `SELECT id::text, COALESCE(finished_at, created_at) AS "completedAt"
-     FROM ${table("holding_snapshots")} WHERE status = 'success' ORDER BY id DESC LIMIT 1`,
+    `SELECT hs.id::text, COALESCE(hs.finished_at, hs.created_at) AS "completedAt"
+     FROM ${table("holding_snapshots")} hs
+     WHERE hs.status = 'success' ORDER BY hs.id DESC LIMIT 1`,
   );
   return result.rows[0] || null;
 }
